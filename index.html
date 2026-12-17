@@ -206,6 +206,11 @@ details[open] summary{margin-bottom:12px}
 .pdfhead{display:flex;align-items:center;gap:8px;font-family:Kanit,sans-serif;font-size:17px;margin-bottom:10px}
 .pdfhead svg{width:22px;height:22px;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #printArea{display:none}
+.pdfdone{font-size:44px;line-height:1}
+.pdfacts{display:grid;gap:8px;margin-top:14px}
+.pdfacts .btn{margin:0}
+.pdfacts a.btn2,.pdfacts a.btn{display:block;text-align:center;text-decoration:none}
+#printArea.pdfstage{display:block;position:fixed;left:-10000px;top:0;width:720px;padding:0;background:#fff}
 @media print{
   @page{size:A4;margin:12mm}
   html,body{background:#fff!important;color:#111!important}
@@ -489,7 +494,7 @@ nav button.on svg{stroke-width:2.4}
           <button type="button" class="pill" data-v="7">7 วัน</button><button type="button" class="pill on" data-v="30">30 วัน</button><button type="button" class="pill" data-v="90">90 วัน</button>
         </div>
         <button class="btn" type="button" id="makePdf">สร้างรายงาน PDF</button>
-        <p class="muted" style="margin:8px 0 0">หน้าต่างพิมพ์จะเปิดขึ้น เลือก "บันทึกเป็น PDF" แล้วส่งให้หมอ หรือพิมพ์ออกกระดาษก็ได้</p>
+        <p class="muted" style="margin:8px 0 0">มือถือ: ได้ไฟล์ PDF กดส่ง LINE ให้หมอได้เลย · คอมพิวเตอร์: หน้าต่างพิมพ์จะเปิดขึ้น เลือก "บันทึกเป็น PDF" หรือพิมพ์ออกกระดาษ</p>
       </div>
     </div>
   </section>
@@ -633,6 +638,18 @@ nav button.on svg{stroke-width:2.4}
     <div class="scanval" id="mvName" style="font-size:24px"></div>
     <div class="scansub" id="mvNote"></div>
     <div class="scanbtns"><button type="button" class="btn2" id="mvDel">ลบยานี้</button><button type="button" class="btn" id="mvClose">ปิด</button></div>
+  </div>
+</div>
+<div class="scanbg" id="pdfDlg" hidden role="dialog" aria-modal="true" aria-labelledby="pdfDlgTitle">
+  <div class="scanbox">
+    <div class="pdfdone" aria-hidden="true">📄</div>
+    <div class="scanval" id="pdfDlgTitle" style="font-size:22px">รายงาน PDF พร้อมแล้ว</div>
+    <div class="scansub" id="pdfDlgSub"></div>
+    <div class="pdfacts">
+      <button type="button" class="btn" id="pdfShare" hidden>ส่ง / แชร์ PDF</button>
+      <a class="btn2" id="pdfSave" download>บันทึกไฟล์ลงเครื่อง</a>
+      <button type="button" class="btn2" id="pdfClose">ปิด</button>
+    </div>
   </div>
 </div>
 <div id="toast"></div>
@@ -1909,14 +1926,100 @@ function buildReport(days){
   h += '<div class="rp-foot">เกณฑ์ความดันสูง ≥ 140/90 mmHg · เกณฑ์น้ำตาล: ต่ำ &lt; 70, ปกติ 70–130, สูง &gt; 130 mg/dL · รายงานนี้ผู้ป่วยบันทึกเองด้วยแอปดันดี ใช้ประกอบการพบแพทย์ ไม่ใช่ผลการวินิจฉัย</div>';
   return h;
 }
-$('#makePdf').addEventListener('click', () => {
-  store.set('hl_name', $('#rpName').value.trim());
-  $('#printArea').innerHTML = buildReport(rpDays);
+/* บนมือถือ window.print() มักใช้ไม่ได้ (แอปที่ติดตั้งบนหน้าจอ, เปิดใน LINE/Facebook, Android บางรุ่น)
+   จึงสร้างไฟล์ PDF ในเครื่องเลย แล้วให้กดแชร์ (ส่ง LINE) หรือบันทึกไฟล์ */
+const PDF_LIBS = ['https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'];
+function useFilePdf(){
+  const ua = navigator.userAgent || '';
+  return /Android|iPhone|iPad|iPod|Line\/|FBAN|FBAV|Instagram|Mobile/i.test(ua)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+}
+function printReport(){
   document.body.classList.add('printing');
   const t0 = document.title; document.title = 'รายงานสุขภาพ ' + isoDate(new Date());
-  setTimeout(() => { window.print(); }, 80);
   const done = () => { document.body.classList.remove('printing'); document.title = t0; window.removeEventListener('afterprint', done); };
   window.addEventListener('afterprint', done);
+  setTimeout(() => { window.print(); }, 80);
+}
+async function makePdfFile(){
+  if (!window.html2canvas) await loadScript(PDF_LIBS[0]);
+  if (!(window.jspdf && window.jspdf.jsPDF)) await loadScript(PDF_LIBS[1]);
+  const el = $('#printArea');
+  el.classList.add('pdfstage');
+  try {
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const W = el.offsetWidth, H = el.scrollHeight, top0 = el.getBoundingClientRect().top;
+    // A4 ขอบ 10 มม. → พื้นที่ 190 × 277 มม.
+    const pageH = Math.floor(W * 277 / 190);
+    // จุดตัดหน้าที่ปลอดภัย: ไม่ตัดกลางแถวตาราง กราฟ หรือกล่องสรุป และไม่ทิ้งหัวข้อไว้ท้ายหน้า
+    const cuts = [];
+    el.querySelectorAll('h2, svg, .rp-grid, .rp-t, .rp-legend, p, table, tbody tr, .rp-foot').forEach(n => {
+      const prev = n.previousElementSibling;
+      if (prev && prev.tagName === 'H2') return;
+      if (n.tagName === 'TR' && !prev) return;
+      cuts.push(Math.round(n.getBoundingClientRect().top - top0));
+    });
+    cuts.sort((a, b) => a - b);
+    const pages = []; let y = 0;
+    while (y < H - 2) {
+      let c = y + pageH;
+      if (c < H) { const ok = cuts.filter(v => v > y + pageH * .35 && v <= c); if (ok.length) c = ok[ok.length - 1]; }
+      else c = H;
+      pages.push([y, c]); y = c;
+    }
+    // จำกัดขนาดภาพไม่ให้เกินที่ iPhone รับไหว
+    const scale = Math.max(1, Math.min(2, Math.sqrt(12e6 / (W * H))));
+    const canvas = await html2canvas(el, { scale, backgroundColor: '#ffffff', logging: false, useCORS: true });
+    const k = canvas.width / W;
+    const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+    pages.forEach(([a, b], i) => {
+      const sh = Math.max(1, Math.min(canvas.height - Math.round(a * k), Math.round((b - a) * k)));
+      const pc = document.createElement('canvas'); pc.width = canvas.width; pc.height = sh;
+      const g = pc.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, pc.width, sh);
+      g.drawImage(canvas, 0, Math.round(a * k), canvas.width, sh, 0, 0, canvas.width, sh);
+      if (i) pdf.addPage();
+      pdf.addImage(pc.toDataURL('image/jpeg', .9), 'JPEG', 10, 10, 190, sh / k * 190 / W);
+      if (pages.length > 1) { pdf.setFontSize(8); pdf.setTextColor(150); pdf.text(`${i + 1} / ${pages.length}`, 200, 292, { align: 'right' }); }
+    });
+    const blob = pdf.output('blob');
+    return new File([blob], `dundee-report-${isoDate(new Date())}.pdf`, { type: 'application/pdf' });
+  } finally { el.classList.remove('pdfstage'); }
+}
+let pdfUrl = null, pdfFile = null;
+function closePdfDlg(){ $('#pdfDlg').hidden = true; }
+$('#pdfClose').addEventListener('click', closePdfDlg);
+$('#pdfDlg').addEventListener('click', e => { if (e.target.id === 'pdfDlg') closePdfDlg(); });
+$('#pdfShare').addEventListener('click', async () => {
+  try { await navigator.share({ files: [pdfFile], title: 'รายงานสุขภาพ' }); closePdfDlg(); }
+  catch(e) { if (!e || e.name !== 'AbortError') toast('แชร์ไม่ได้ ลองกด "บันทึกไฟล์ลงเครื่อง" แทน'); }
+});
+$('#pdfSave').addEventListener('click', () => {
+  if (/Line\/|FBAN|FBAV|Instagram/i.test(navigator.userAgent)) toast('ถ้าไฟล์ไม่ลง ให้เปิดแอปนี้ใน Chrome หรือ Safari แล้วลองอีกครั้ง');
+});
+$('#makePdf').addEventListener('click', async () => {
+  store.set('hl_name', $('#rpName').value.trim());
+  $('#printArea').innerHTML = buildReport(rpDays);
+  if (!useFilePdf()) return printReport();
+  const btn = $('#makePdf'), label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'กำลังสร้าง PDF…';
+  try {
+    pdfFile = await makePdfFile();
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+    pdfUrl = URL.createObjectURL(pdfFile);
+    const a = $('#pdfSave'); a.href = pdfUrl; a.download = pdfFile.name;
+    const canShare = !!(navigator.canShare && navigator.canShare({ files: [pdfFile] }));
+    $('#pdfShare').hidden = !canShare;
+    a.className = canShare ? 'btn2' : 'btn';
+    $('#pdfDlgSub').textContent = canShare ? 'กด "ส่ง / แชร์ PDF" แล้วเลือก LINE เพื่อส่งให้หมอ หรือบันทึกไฟล์ไว้ในเครื่อง' : 'กดบันทึกไฟล์ แล้วส่งไฟล์ให้หมอทาง LINE ได้';
+    $('#pdfDlg').hidden = false;
+  } catch(e) {
+    console.error(e);
+    toast('สร้างไฟล์ PDF ไม่ได้ (ครั้งแรกต้องต่อเน็ต) จะลองเปิดหน้าพิมพ์แทน');
+    printReport();
+  } finally { btn.disabled = false; btn.textContent = label; }
 });
 
 /* ---------- เริ่มต้น ---------- */
